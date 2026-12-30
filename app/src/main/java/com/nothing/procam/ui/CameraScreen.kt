@@ -383,10 +383,10 @@ fun CameraScreen(
                             .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = if (uiState.concurrentModeActive) "MODE B • LOGICAL" else "MODE A • EGL",
+                            text = if (uiState.concurrentModeActive) "MODE B • INSTANT" else "MODE A • EGL",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
-                            color = NothingPalette.TextSecondary
+                            color = if (uiState.concurrentModeActive) NothingPalette.FocusLocked else NothingPalette.TextSecondary
                         )
                     }
                 }

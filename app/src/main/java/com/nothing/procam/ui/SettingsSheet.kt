@@ -44,6 +44,7 @@ import com.nothing.procam.data.DeviceProbeReport
 import com.nothing.procam.data.LensRole
 import com.nothing.procam.data.LensSwitchMode
 import com.nothing.procam.data.VideoCodecType
+import com.nothing.procam.data.VideoOrientationMode
 import com.nothing.procam.data.VideoPreset
 import com.nothing.procam.ui.theme.NothingPalette
 
@@ -237,6 +238,28 @@ fun SettingsSheet(
                                     modifier = Modifier.weight(1f),
                                     onClick = {
                                         onUpdateSettings(settings.copy(bitrateMbps = mbps), false)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Video Orientation
+                item {
+                    SettingSection(title = "VIDEO ORIENTATION") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VideoOrientationMode.entries.forEach { mode ->
+                                SelectableChip(
+                                    label = mode.label,
+                                    selected = settings.orientationMode == mode,
+                                    enabled = !isRecording,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onUpdateSettings(settings.copy(orientationMode = mode), false)
                                     }
                                 )
                             }

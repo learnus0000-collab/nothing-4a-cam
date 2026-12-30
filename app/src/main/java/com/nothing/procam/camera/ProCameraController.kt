@@ -33,6 +33,7 @@ import com.nothing.procam.data.FocusReticleState
 import com.nothing.procam.data.LensRole
 import com.nothing.procam.data.LensSwitchMode
 import com.nothing.procam.data.SettingsStore
+import com.nothing.procam.data.VideoOrientationMode
 import com.nothing.procam.data.VideoPreset
 import com.nothing.procam.encoder.MediaCodecRecorder
 import com.nothing.procam.gl.EglVideoPipeline
@@ -455,12 +456,11 @@ class ProCameraController(private val context: Context) {
         val streamSize = activeStreamSize
         val encodeFps = activeEffectiveFps.coerceAtLeast(24)
 
-        // Compute orientation hint cleanly based on how user is holding the phone
-        val hintDeg = when (deviceOrientationDeg) {
-            90 -> 0
-            180 -> 270
-            270 -> 180
-            else -> 90
+        val sensorOri = _uiState.value.activeLensInfo?.sensorOrientation ?: 90
+        val hintDeg = when (settings.orientationMode) {
+            VideoOrientationMode.PORTRAIT -> sensorOri % 360
+            VideoOrientationMode.LANDSCAPE -> 0
+            VideoOrientationMode.AUTO -> (sensorOri + deviceOrientationDeg) % 360
         }
         recordingOrientationHint = hintDeg
 
@@ -1091,9 +1091,24 @@ class ProCameraController(private val context: Context) {
             val clamped = if (range != null) ratio.coerceIn(range.lower, range.upper) else ratio
             currentZoomRatio = clamped
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped)
+            // Reset custom regions so the newly selected physical lens focuses cleanly right away
+            val resetRect = arrayOf(FocusMeteringHelper.fullFrameCenterRegion(activeArraySize))
+            currentAfRegions = resetRect
+            currentAeRegions = resetRect
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, resetRect)
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, resetRect)
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+            _uiState.update {
+                it.copy(
+                    focusMode = FocusMode.AF_CONTINUOUS,
+                    aeAfLocked = false,
+                    manualFocusNormalized = 0f,
+                    afVisualState = if (targetInfo.supportsManualFocus) AfVisualState.SCANNING else AfVisualState.INACTIVE
+                )
+            }
         }
     }
 
@@ -1302,12 +1317,23 @@ class ProCameraController(private val context: Context) {
         targetInfo: CameraLensInfo,
         report: DeviceProbeReport?
     ): Float {
+        val logical = report?.cameras?.firstOrNull { it.cameraId == report.logicalMultiCameraId }
+        val minZoom = logical?.minZoomRatio ?: 0.6f
+        val maxZoom = logical?.maxZoomRatio ?: 10.0f
         val mainFocal = report?.mappedLenses?.get(LensRole.MAIN_1X)?.focalLength35mmEq ?: 24f
-        return if (mainFocal > 0f && targetInfo.focalLength35mmEq > 0f) {
-            (targetInfo.focalLength35mmEq / mainFocal).coerceIn(0.5f, 10f)
-        } else {
-            role.nominalZoom
+        val raw = when (role) {
+            // Prefer exact nominal stops (0.6x / 1.0x / 3.5x) so HAL triggers the exact physical lens switch immediately
+            LensRole.ULTRAWIDE_06X -> minZoom.coerceAtLeast(0.5f)
+            LensRole.MAIN_1X -> 1.0f
+            LensRole.TELEPHOTO_35X -> {
+                if (mainFocal > 0f && targetInfo.focalLength35mmEq > 0f) {
+                    (targetInfo.focalLength35mmEq / mainFocal).coerceAtLeast(3.0f)
+                } else {
+                    3.5f
+                }
+            }
         }
+        return raw.coerceIn(minZoom, maxZoom)
     }
 
     private fun buildAvailablePresets(report: DeviceProbeReport): List<VideoPreset> {
@@ -1337,11 +1363,13 @@ class ProCameraController(private val context: Context) {
         orientationListener = object : OrientationEventListener(context) {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
+                // Wider hysteresis deadzone so small hand tilts in portrait never flip video sideways
                 deviceOrientationDeg = when (orientation) {
-                    in 45..134 -> 90
-                    in 135..224 -> 180
-                    in 225..314 -> 270
-                    else -> 0
+                    in 60..120 -> 90
+                    in 150..210 -> 180
+                    in 240..300 -> 270
+                    in 330..359, in 0..30 -> 0
+                    else -> deviceOrientationDeg
                 }
             }
         }.apply { enable() }

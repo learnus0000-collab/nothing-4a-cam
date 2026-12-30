@@ -16,15 +16,15 @@ enum class VideoCodecType(val displayName: String, val shortLabel: String, val m
 }
 
 enum class LensSwitchMode(val title: String, val shortLabel: String, val description: String) {
-    PERSISTENT_EGL_SWAP(
-        title = "Mode A — Persistent EGL Swap",
-        shortLabel = "MODE A",
-        description = "Default. Holds the last EGL frame while swapping physical CameraDevice IDs. Keeps MediaCodec, AudioRecord, and MediaMuxer uninterrupted with monotonic PTS."
-    ),
     CONCURRENT_LOGICAL(
-        title = "Mode B — Concurrent / Logical",
-        shortLabel = "MODE B",
-        description = "Uses concurrent camera pairs or logical multi-camera zoom switching when supported by hardware, avoiding camera reopen. Falls back cleanly to Mode A if unavailable."
+        title = "Mode B — Instant Logical Multi-Cam (Recommended)",
+        shortLabel = "INSTANT",
+        description = "Default for Nothing Phone (4a). Keeps CameraDevice ID 0 open and switches 0.6x / 1x / 3.5x via CONTROL_ZOOM_RATIO in <50ms with ZERO frame freeze or lag."
+    ),
+    PERSISTENT_EGL_SWAP(
+        title = "Mode A — Persistent EGL Physical Swap",
+        shortLabel = "EGL SWAP",
+        description = "Fallback for phones without logical multi-cam. Holds the last EGL frame while closing and reopening physical CameraDevice IDs. Slower (~1-2s), keeps recording continuous."
     )
 }
 
@@ -199,10 +199,17 @@ data class DeviceProbeReport(
     }
 }
 
+enum class VideoOrientationMode(val label: String) {
+    AUTO("AUTO"),
+    PORTRAIT("PORTRAIT"),
+    LANDSCAPE("LANDSCAPE")
+}
+
 data class CameraSettings(
     val videoCodec: VideoCodecType = VideoCodecType.HEVC,
-    val lensSwitchMode: LensSwitchMode = LensSwitchMode.PERSISTENT_EGL_SWAP,
+    val lensSwitchMode: LensSwitchMode = LensSwitchMode.CONCURRENT_LOGICAL,
     val preset: VideoPreset = VideoPreset.UHD_4K_30,
+    val orientationMode: VideoOrientationMode = VideoOrientationMode.AUTO,
     val bitrateMbps: Int = 50,
     val eisEnabled: Boolean = true,
     val gridEnabled: Boolean = true,
