@@ -381,8 +381,8 @@ class MediaCodecRecorder(private val context: Context) {
                     outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> break
                     outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         synchronized(muxerLock) {
-                            val m = muxer ?: break
-                            if (!muxerStarted) {
+                            val m = muxer
+                            if (m != null && !muxerStarted) {
                                 audioTrackIndex = m.addTrack(codec.outputFormat)
                                 maybeStartMuxerLocked()
                             }
