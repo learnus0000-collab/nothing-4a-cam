@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,9 +84,15 @@ fun ZoomRoller(
             .ifEmpty { listOf(ZoomStop(1.0f, "1", "24mm"), ZoomStop(maxZoom, formatZoomShort(maxZoom), "")) }
     }
 
+    val latestCurrentZoom by rememberUpdatedState(currentZoom)
+    val latestMinZoom by rememberUpdatedState(minZoom)
+    val latestMaxZoom by rememberUpdatedState(maxZoom)
+    val latestOnZoomChange by rememberUpdatedState(onZoomChange)
+
     var isDragging by remember { mutableStateOf(false) }
     var dragPos by remember { mutableFloatStateOf(zoomToPosition(currentZoom, stops)) }
     var lastHapticStopIndex by remember { mutableStateOf(-1) }
+    var lastEmittedZoom by remember { mutableFloatStateOf(currentZoom) }
 
     val displayPos = if (isDragging) dragPos else zoomToPosition(currentZoom, stops)
     val displayZoom = if (isDragging) positionToZoom(dragPos, stops) else currentZoom.coerceIn(minZoom, maxZoom)
@@ -123,13 +130,18 @@ fun ZoomRoller(
                     detectHorizontalDragGestures(
                         onDragStart = {
                             isDragging = true
-                            dragPos = zoomToPosition(currentZoom, stops)
+                            val startZoom = latestCurrentZoom.coerceIn(latestMinZoom, latestMaxZoom)
+                            dragPos = zoomToPosition(startZoom, stops)
+                            lastEmittedZoom = startZoom
                             lastHapticStopIndex = nearestStopIndex(dragPos, stops.size)
                         },
                         onDragEnd = {
                             isDragging = false
                             val snappedZoom = snapZoomNearStop(positionToZoom(dragPos, stops), stops)
-                            onZoomChange(snappedZoom)
+                                .coerceIn(latestMinZoom, latestMaxZoom)
+                            dragPos = zoomToPosition(snappedZoom, stops)
+                            lastEmittedZoom = snappedZoom
+                            latestOnZoomChange(snappedZoom)
                         },
                         onDragCancel = {
                             isDragging = false
@@ -148,8 +160,11 @@ fun ZoomRoller(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
 
-                            val nextZoom = positionToZoom(nextPos, stops).coerceIn(minZoom, maxZoom)
-                            onZoomChange(nextZoom)
+                            val nextZoom = positionToZoom(nextPos, stops).coerceIn(latestMinZoom, latestMaxZoom)
+                            if (abs(nextZoom - lastEmittedZoom) >= 0.01f) {
+                                lastEmittedZoom = nextZoom
+                                latestOnZoomChange(nextZoom)
+                            }
                         }
                     )
                 }
