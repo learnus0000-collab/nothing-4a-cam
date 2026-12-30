@@ -111,6 +111,7 @@ class ProCameraController(private val context: Context) {
     private var bannerClearRunnable: Runnable? = null
 
     private val isSwitching = AtomicBoolean(false)
+    private val isOpeningCamera = AtomicBoolean(false)
     private val isReleased = AtomicBoolean(false)
 
     // For keeping track of 4K60 cap detection
@@ -272,7 +273,7 @@ class ProCameraController(private val context: Context) {
     }
 
     fun onResume() {
-        if (_uiState.value.permissionsGranted && cameraDevice == null && !isReleased.get()) {
+        if (_uiState.value.permissionsGranted && cameraDevice == null && !isOpeningCamera.get() && !isReleased.get()) {
             val preset = _uiState.value.settings.preset
             eglPipeline.start(preset.width, preset.height)
             openActiveLens()
@@ -943,43 +944,47 @@ class ProCameraController(private val context: Context) {
                 )
             }
 
-            val openLatch = CountDownLatch(1)
+            isOpeningCamera.set(true)
             cameraManager.openCamera(openId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    isOpeningCamera.set(false)
+                    if (isReleased.get()) {
+                        camera.close()
+                        return
+                    }
                     cameraDevice = camera
-                    openLatch.countDown()
                     createCaptureSession(camera, physicalOutputId, lensInfo, initialZoomRatio)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
+                    isOpeningCamera.set(false)
                     camera.close()
                     if (cameraDevice == camera) cameraDevice = null
-                    openLatch.countDown()
                     eglPipeline.endLensHold()
                     isSwitching.set(false)
                     _uiState.update { it.copy(isCameraOpen = false, isSwitchingLens = false) }
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
+                    isOpeningCamera.set(false)
                     Log.e(tag, "CameraDevice onError($error) for ID $openId")
                     camera.close()
                     if (cameraDevice == camera) cameraDevice = null
-                    openLatch.countDown()
                     eglPipeline.endLensHold()
                     isSwitching.set(false)
                     _uiState.update { it.copy(isCameraOpen = false, isSwitchingLens = false) }
                     showBanner("Camera error ($error) on ID $openId", isWarning = true)
                 }
             }, handler)
-
-            openLatch.await(3, TimeUnit.SECONDS)
         } catch (e: CameraAccessException) {
+            isOpeningCamera.set(false)
             Log.e(tag, "CameraAccessException opening $openId", e)
             eglPipeline.endLensHold()
             isSwitching.set(false)
             _uiState.update { it.copy(isSwitchingLens = false) }
             showBanner("Cannot open Camera $openId: ${e.message}", isWarning = true)
         } catch (t: Throwable) {
+            isOpeningCamera.set(false)
             Log.e(tag, "Error opening camera $openId", t)
             eglPipeline.endLensHold()
             isSwitching.set(false)
@@ -1240,7 +1245,8 @@ class ProCameraController(private val context: Context) {
         currentRequestBuilder = null
         openedCameraId = null
         isUsingLogicalZoomMode = false
-        _uiState.update { it.copy(isCameraOpen = false) }
+        isOpeningCamera.set(false)
+        _uiState.update { it.copy(isCameraOpen = false, livePhysicalCameraId = null) }
     }
 
     private fun handleFirstFrameAfterSwap() {
