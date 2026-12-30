@@ -180,8 +180,12 @@ class ProCameraController(private val context: Context) {
             // Throttle UI updates (~10Hz) to keep Compose buttery smooth
             if (now - lastAfUiEmitMs >= 100L) {
                 lastAfUiEmitMs = now
+                val activePhysId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) }.getOrNull()
+                } else null
                 _uiState.update { curr ->
                     curr.copy(
+                        livePhysicalCameraId = activePhysId ?: curr.livePhysicalCameraId,
                         afVisualState = if (curr.focusMode == FocusMode.AF_MANUAL) {
                             AfVisualState.MANUAL
                         } else if (curr.focusMode == FocusMode.AF_TAP_LOCKED && curr.aeAfLocked &&
@@ -1103,6 +1107,7 @@ class ProCameraController(private val context: Context) {
             session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
             _uiState.update {
                 it.copy(
+                    activeZoomRatio = clamped,
                     focusMode = FocusMode.AF_CONTINUOUS,
                     aeAfLocked = false,
                     manualFocusNormalized = 0f,
@@ -1320,18 +1325,11 @@ class ProCameraController(private val context: Context) {
         val logical = report?.cameras?.firstOrNull { it.cameraId == report.logicalMultiCameraId }
         val minZoom = logical?.minZoomRatio ?: 0.6f
         val maxZoom = logical?.maxZoomRatio ?: 10.0f
-        val mainFocal = report?.mappedLenses?.get(LensRole.MAIN_1X)?.focalLength35mmEq ?: 24f
         val raw = when (role) {
-            // Prefer exact nominal stops (0.6x / 1.0x / 3.5x) so HAL triggers the exact physical lens switch immediately
+            // Exact hardware stops for Nothing Phone (4a): 0.60x (ID 2), 1.00x (ID 4), >=3.50x (ID 3)
             LensRole.ULTRAWIDE_06X -> minZoom.coerceAtLeast(0.5f)
             LensRole.MAIN_1X -> 1.0f
-            LensRole.TELEPHOTO_35X -> {
-                if (mainFocal > 0f && targetInfo.focalLength35mmEq > 0f) {
-                    (targetInfo.focalLength35mmEq / mainFocal).coerceAtLeast(3.0f)
-                } else {
-                    3.5f
-                }
-            }
+            LensRole.TELEPHOTO_35X -> _uiState.value.settings.teleZoomRatio.coerceAtLeast(3.50f)
         }
         return raw.coerceIn(minZoom, maxZoom)
     }

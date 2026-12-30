@@ -267,6 +267,29 @@ fun SettingsSheet(
                     }
                 }
 
+                // Telephoto optical switch trigger (Mode B)
+                item {
+                    val teleOptions = listOf(3.50f, 3.55f, 3.70f, 4.00f)
+                    SettingSection(title = "3.5x OPTICAL TRIGGER (MODE B)") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            teleOptions.forEach { ratio ->
+                                SelectableChip(
+                                    label = String.format("%.2fx", ratio),
+                                    selected = kotlin.math.abs(settings.teleZoomRatio - ratio) < 0.02f,
+                                    enabled = !isRecording,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onUpdateSettings(settings.copy(teleZoomRatio = ratio), false)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Toggles
                 item {
                     SettingSection(title = "STABILIZATION & OVERLAYS") {

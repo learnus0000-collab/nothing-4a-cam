@@ -787,11 +787,26 @@ fun CameraScreen(
                                 fontSize = 10.sp,
                                 color = NothingPalette.TextSecondary
                             )
+                            val liveId = uiState.livePhysicalCameraId ?: uiState.activeLensInfo?.cameraId
+                            val expectedId = uiState.mappedLenses[uiState.activeLens]?.cameraId
+                            val isOpticalMatch = liveId != null && expectedId != null && liveId == expectedId
+                            val idColor = when {
+                                liveId == null -> NothingPalette.TextSecondary
+                                isOpticalMatch -> NothingPalette.FocusLocked
+                                uiState.activeLens == LensRole.TELEPHOTO_35X -> NothingPalette.FocusWarning
+                                else -> NothingPalette.TextSecondary
+                            }
                             Text(
-                                text = "ID ${uiState.activeLensInfo?.displayId() ?: "--"}",
+                                text = when {
+                                    liveId == null -> "PHY --"
+                                    isOpticalMatch -> "PHY $liveId • OPT"
+                                    uiState.activeLens == LensRole.TELEPHOTO_35X -> "PHY $liveId • CROP"
+                                    else -> "PHY $liveId"
+                                },
                                 fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
-                                color = NothingPalette.TextSecondary
+                                color = idColor
                             )
                         }
                     }

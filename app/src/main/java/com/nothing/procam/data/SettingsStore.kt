@@ -33,6 +33,7 @@ class SettingsStore(context: Context) {
             ?.let { runCatching { VideoOrientationMode.valueOf(it) }.getOrNull() }
             ?: VideoOrientationMode.AUTO
 
+        val teleZoomRatio = prefs.getFloat(KEY_TELE_ZOOM, 3.55f).coerceIn(3.5f, 4.5f)
         val bitrate = prefs.getInt(KEY_BITRATE, preset.defaultBitrateMbps).coerceIn(10, 150)
         val eis = prefs.getBoolean(KEY_EIS, true)
         val grid = prefs.getBoolean(KEY_GRID, true)
@@ -50,6 +51,7 @@ class SettingsStore(context: Context) {
             lensSwitchMode = switchMode,
             preset = preset,
             orientationMode = orientationMode,
+            teleZoomRatio = teleZoomRatio,
             bitrateMbps = bitrate,
             eisEnabled = eis,
             gridEnabled = grid,
@@ -64,6 +66,7 @@ class SettingsStore(context: Context) {
             putString(KEY_SWITCH_MODE, settings.lensSwitchMode.name)
             putString(KEY_PRESET, settings.preset.name)
             putString(KEY_ORIENTATION, settings.orientationMode.name)
+            putFloat(KEY_TELE_ZOOM, settings.teleZoomRatio)
             putInt(KEY_BITRATE, settings.bitrateMbps)
             putBoolean(KEY_EIS, settings.eisEnabled)
             putBoolean(KEY_GRID, settings.gridEnabled)
@@ -88,6 +91,7 @@ class SettingsStore(context: Context) {
         private const val KEY_SWITCH_MODE = "lens_switch_mode"
         private const val KEY_PRESET = "video_preset"
         private const val KEY_ORIENTATION = "video_orientation_mode"
+        private const val KEY_TELE_ZOOM = "tele_zoom_ratio"
         private const val KEY_BITRATE = "bitrate_mbps"
         private const val KEY_EIS = "eis_enabled"
         private const val KEY_GRID = "grid_enabled"
