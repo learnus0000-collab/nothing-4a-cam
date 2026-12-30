@@ -1220,7 +1220,7 @@ class ProCameraController(private val context: Context) {
         val hsRange = if (!fallbackTo30Fps && requestedFpsAtOpen >= 55 && activeStreamSize.width <= 1920) {
             resolveHighSpeedRange(activeStreamSize)
         } else null
-        val tryHighSpeed = hsRange != null && physicalOutputId == null
+        val tryHighSpeed = hsRange != null
 
         if (tryHighSpeed) {
             activeTargetFpsRange = hsRange!!
@@ -1232,7 +1232,7 @@ class ProCameraController(private val context: Context) {
 
         try {
             val outConfig = OutputConfiguration(targetSurface).apply {
-                if (!physicalOutputId.isNullOrBlank() && !tryHighSpeed) {
+                if (!physicalOutputId.isNullOrBlank()) {
                     setPhysicalCameraId(physicalOutputId)
                 }
             }
@@ -1248,16 +1248,17 @@ class ProCameraController(private val context: Context) {
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
-                    Log.w(tag, "Session configure failed (tryHighSpeed=$tryHighSpeed, fallbackTo30Fps=$fallbackTo30Fps)")
+                    Log.w(tag, "Session configure failed (tryHighSpeed=$tryHighSpeed, phys=$physicalOutputId, fallbackTo30Fps=$fallbackTo30Fps)")
                     if (tryHighSpeed) {
                         isHighSpeedSession = false
                         activeTargetFpsRange = Range(30, 30)
                         activeEffectiveFps = 30
-                        showBanner(
-                            "HAL rejected 1080p high-speed on EGL surface — fell back to 30fps",
-                            isWarning = true,
-                            durationMs = 5500L
-                        )
+                        val msg = if (!physicalOutputId.isNullOrBlank()) {
+                            "HAL rejected 60fps on physical ID $physicalOutputId — fell back to 30fps (real lens kept)"
+                        } else {
+                            "HAL rejected 1080p high-speed on EGL surface — fell back to 30fps"
+                        }
+                        showBanner(msg, isWarning = true, durationMs = 5500L)
                         createCaptureSession(camera, physicalOutputId, lensInfo, zoomRatio, fallbackTo30Fps = true)
                     } else if (!fallbackTo30Fps && requestedFpsAtOpen > 30) {
                         activeTargetFpsRange = Range(30, 30)
