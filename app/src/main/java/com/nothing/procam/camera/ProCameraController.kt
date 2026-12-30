@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
@@ -428,7 +429,7 @@ class ProCameraController(private val context: Context) {
                     val clamped = if (range != null) targetRatio.coerceIn(range.lower, range.upper) else targetRatio
                     currentZoomRatio = clamped
                     builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped)
-                    session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+                    submitRepeating(session, builder)
                 } catch (t: Throwable) {
                     Log.w(tag, "setZoomRatio failed", t)
                 }
@@ -625,7 +626,7 @@ class ProCameraController(private val context: Context) {
 
                 // First update repeating request with AUTO + custom regions
                 builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
-                session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+                submitRepeating(session, builder)
 
                 // Trigger a clean one-shot AF scan
                 lastTapCheckMs = SystemClock.elapsedRealtime()
@@ -701,7 +702,7 @@ class ProCameraController(private val context: Context) {
                 // Step 2: Briefly pulse AUTO to force the VCM lens motor to re-acquire crisp focus
                 builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
                 builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
-                session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+                submitRepeating(session, builder)
 
                 val pulseTrigger = cloneCurrentTriggerRequest(builder, CaptureRequest.CONTROL_AF_TRIGGER_START)
                 session.capture(pulseTrigger, captureCallback, cameraHandler)
@@ -713,7 +714,7 @@ class ProCameraController(private val context: Context) {
                         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                         builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                         builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
-                        session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+                        submitRepeating(session, builder)
                         scheduleHideReticle(900L)
                     } catch (t: Throwable) {
                         Log.w(tag, "AF reset resume continuous failed", t)
@@ -750,7 +751,7 @@ class ProCameraController(private val context: Context) {
                     returnToContinuousAf(clearRegions = false)
                     return@post
                 }
-                session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+                submitRepeating(session, builder)
             } catch (t: Throwable) {
                 Log.w(tag, "toggleAeAfLock failed", t)
             }
@@ -801,7 +802,7 @@ class ProCameraController(private val context: Context) {
                 builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                 builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                 builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, diopters)
-                session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+                submitRepeating(session, builder)
             } catch (t: Throwable) {
                 Log.w(tag, "setManualFocus failed", t)
             }
@@ -827,7 +828,7 @@ class ProCameraController(private val context: Context) {
             val session = captureSession ?: return@post
             try {
                 builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, clamped)
-                session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+                submitRepeating(session, builder)
             } catch (t: Throwable) {
                 Log.w(tag, "setEV failed", t)
             }
@@ -993,6 +994,31 @@ class ProCameraController(private val context: Context) {
         }
     }
 
+    private var isHighSpeedSession: Boolean = false
+
+    private fun resolveHighSpeedRange(streamSize: Size): Range<Int>? {
+        val chars = activeCharacteristics ?: return null
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
+        val hsSizes = runCatching { map.highSpeedVideoSizes?.toList().orEmpty() }.getOrDefault(emptyList())
+        if (hsSizes.none { it.width == streamSize.width && it.height == streamSize.height }) return null
+        val hsRanges = runCatching { map.getHighSpeedVideoFpsRangesFor(streamSize)?.toList().orEmpty() }.getOrDefault(emptyList())
+        if (hsRanges.isEmpty()) return null
+        // Prefer fixed 60, then [60,120] (guaranteed >=60fps), then [120,120], then [30,120]
+        return hsRanges.firstOrNull { it.lower == 60 && it.upper == 60 }
+            ?: hsRanges.firstOrNull { it.lower == 60 && it.upper == 120 }
+            ?: hsRanges.firstOrNull { it.lower == 120 && it.upper == 120 }
+            ?: hsRanges.firstOrNull { it.upper >= 60 }
+    }
+
+    private fun submitRepeating(session: CameraCaptureSession, builder: CaptureRequest.Builder) {
+        if (isHighSpeedSession && session is CameraConstrainedHighSpeedCaptureSession) {
+            val burst = session.createHighSpeedRequestList(builder.build())
+            session.setRepeatingBurst(burst, captureCallback, cameraHandler)
+        } else {
+            session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+        }
+    }
+
     private fun createCaptureSession(
         camera: CameraDevice,
         physicalOutputId: String?,
@@ -1008,9 +1034,22 @@ class ProCameraController(private val context: Context) {
             return
         }
 
+        val hsRange = if (!fallbackTo30Fps && requestedFpsAtOpen >= 55 && activeStreamSize.width <= 1920) {
+            resolveHighSpeedRange(activeStreamSize)
+        } else null
+        val tryHighSpeed = hsRange != null && physicalOutputId == null
+
+        if (tryHighSpeed) {
+            activeTargetFpsRange = hsRange!!
+            activeEffectiveFps = 60
+            isHighSpeedSession = true
+        } else {
+            isHighSpeedSession = false
+        }
+
         try {
             val outConfig = OutputConfiguration(targetSurface).apply {
-                if (!physicalOutputId.isNullOrBlank()) {
+                if (!physicalOutputId.isNullOrBlank() && !tryHighSpeed) {
                     setPhysicalCameraId(physicalOutputId)
                 }
             }
@@ -1026,8 +1065,18 @@ class ProCameraController(private val context: Context) {
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
-                    Log.w(tag, "Session configure failed (fallbackTo30Fps=$fallbackTo30Fps)")
-                    if (!fallbackTo30Fps && requestedFpsAtOpen > 30) {
+                    Log.w(tag, "Session configure failed (tryHighSpeed=$tryHighSpeed, fallbackTo30Fps=$fallbackTo30Fps)")
+                    if (tryHighSpeed) {
+                        isHighSpeedSession = false
+                        activeTargetFpsRange = Range(30, 30)
+                        activeEffectiveFps = 30
+                        showBanner(
+                            "HAL rejected 1080p high-speed on EGL surface — fell back to 30fps",
+                            isWarning = true,
+                            durationMs = 5500L
+                        )
+                        createCaptureSession(camera, physicalOutputId, lensInfo, zoomRatio, fallbackTo30Fps = true)
+                    } else if (!fallbackTo30Fps && requestedFpsAtOpen > 30) {
                         activeTargetFpsRange = Range(30, 30)
                         activeEffectiveFps = 30
                         showBanner(
@@ -1049,16 +1098,22 @@ class ProCameraController(private val context: Context) {
                 }
             }
 
+            val sessionType = if (tryHighSpeed) {
+                SessionConfiguration.SESSION_HIGH_SPEED
+            } else {
+                SessionConfiguration.SESSION_REGULAR
+            }
             val sessionConfig = SessionConfiguration(
-                SessionConfiguration.SESSION_REGULAR,
+                sessionType,
                 listOf(outConfig),
                 cameraExecutor,
                 sessionCallback
             )
             camera.createCaptureSession(sessionConfig)
         } catch (t: Throwable) {
-            Log.e(tag, "createCaptureSession failed", t)
-            if (!fallbackTo30Fps && requestedFpsAtOpen > 30) {
+            Log.e(tag, "createCaptureSession failed (tryHighSpeed=$tryHighSpeed)", t)
+            if (tryHighSpeed || (!fallbackTo30Fps && requestedFpsAtOpen > 30)) {
+                isHighSpeedSession = false
                 activeTargetFpsRange = Range(30, 30)
                 activeEffectiveFps = 30
                 createCaptureSession(camera, physicalOutputId, lensInfo, zoomRatio, fallbackTo30Fps = true)
@@ -1094,7 +1149,7 @@ class ProCameraController(private val context: Context) {
                 currentAeRegions = null
 
                 // Stabilization
-                if (_uiState.value.settings.eisEnabled && lensInfo.hasEis) {
+                if (_uiState.value.settings.eisEnabled && lensInfo.hasEis && !isHighSpeedSession) {
                     set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
                 } else {
                     set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
@@ -1110,7 +1165,7 @@ class ProCameraController(private val context: Context) {
             }
 
             currentRequestBuilder = builder
-            session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+            submitRepeating(session, builder)
 
             streamStartedAtMs = SystemClock.elapsedRealtime()
             scheduleFpsCapCheck()
@@ -1125,6 +1180,14 @@ class ProCameraController(private val context: Context) {
                 )
             }
 
+            if (isHighSpeedSession) {
+                showBanner(
+                    "High-Speed 1080p active (${activeTargetFpsRange.lower}–${activeTargetFpsRange.upper}fps)",
+                    isWarning = false,
+                    durationMs = 3000L
+                )
+            }
+
             // Unfreeze EGL frame hold so live frames from the new lens resume smoothly
             eglPipeline.endLensHold()
             // Safety fallback in case onFirstFrameAfterSwap delays
@@ -1135,9 +1198,16 @@ class ProCameraController(private val context: Context) {
             }, 350L)
         } catch (t: Throwable) {
             Log.e(tag, "startRepeatingRequest failed", t)
-            eglPipeline.endLensHold()
-            isSwitching.set(false)
-            _uiState.update { it.copy(isSwitchingLens = false) }
+            if (isHighSpeedSession) {
+                isHighSpeedSession = false
+                activeTargetFpsRange = Range(30, 30)
+                activeEffectiveFps = 30
+                createCaptureSession(camera, null, lensInfo, zoomRatio, fallbackTo30Fps = true)
+            } else {
+                eglPipeline.endLensHold()
+                isSwitching.set(false)
+                _uiState.update { it.copy(isSwitchingLens = false) }
+            }
         }
     }
 
@@ -1158,7 +1228,8 @@ class ProCameraController(private val context: Context) {
             builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
-            session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+            runCatching { submitRepeating(session, builder) }
+                .onFailure { Log.w(tag, "applyLogicalZoomRatio failed", it) }
             _uiState.update {
                 it.copy(
                     activeZoomRatio = clamped,
@@ -1182,7 +1253,7 @@ class ProCameraController(private val context: Context) {
                 CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
             }
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, mode)
-            session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+            submitRepeating(session, builder)
         }
     }
 
@@ -1201,7 +1272,7 @@ class ProCameraController(private val context: Context) {
                 builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
                 builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                 builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
-                session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+                submitRepeating(session, builder)
 
                 _uiState.update {
                     it.copy(

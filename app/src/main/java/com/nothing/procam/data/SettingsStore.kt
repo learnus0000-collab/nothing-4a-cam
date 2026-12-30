@@ -10,9 +10,9 @@ class SettingsStore(context: Context) {
     fun load(): CameraSettings {
         val version = prefs.getInt(KEY_VERSION, 1)
         if (version < CURRENT_VERSION) {
-            // Migrate existing Build #2 users from slow Mode A reopen to instant Mode B logical multi-cam
             prefs.edit()
                 .putString(KEY_SWITCH_MODE, LensSwitchMode.CONCURRENT_LOGICAL.name)
+                .putString(KEY_ORIENTATION, VideoOrientationMode.PORTRAIT.name)
                 .putInt(KEY_VERSION, CURRENT_VERSION)
                 .apply()
         }
@@ -29,9 +29,9 @@ class SettingsStore(context: Context) {
             ?.let { runCatching { VideoPreset.valueOf(it) }.getOrNull() }
             ?: VideoPreset.UHD_4K_30
 
-        val orientationMode = prefs.getString(KEY_ORIENTATION, VideoOrientationMode.AUTO.name)
+        val orientationMode = prefs.getString(KEY_ORIENTATION, VideoOrientationMode.PORTRAIT.name)
             ?.let { runCatching { VideoOrientationMode.valueOf(it) }.getOrNull() }
-            ?: VideoOrientationMode.AUTO
+            ?: VideoOrientationMode.PORTRAIT
 
         val teleZoomRatio = prefs.getFloat(KEY_TELE_ZOOM, 3.55f).coerceIn(3.5f, 4.5f)
         val bitrate = prefs.getInt(KEY_BITRATE, preset.defaultBitrateMbps).coerceIn(10, 150)
@@ -86,7 +86,7 @@ class SettingsStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "nothing_procam_settings"
         private const val KEY_VERSION = "settings_version"
-        private const val CURRENT_VERSION = 2
+        private const val CURRENT_VERSION = 3
         private const val KEY_CODEC = "video_codec"
         private const val KEY_SWITCH_MODE = "lens_switch_mode"
         private const val KEY_PRESET = "video_preset"

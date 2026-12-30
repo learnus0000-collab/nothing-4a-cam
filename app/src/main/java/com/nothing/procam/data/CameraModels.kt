@@ -209,7 +209,7 @@ data class CameraSettings(
     val videoCodec: VideoCodecType = VideoCodecType.HEVC,
     val lensSwitchMode: LensSwitchMode = LensSwitchMode.CONCURRENT_LOGICAL,
     val preset: VideoPreset = VideoPreset.UHD_4K_30,
-    val orientationMode: VideoOrientationMode = VideoOrientationMode.AUTO,
+    val orientationMode: VideoOrientationMode = VideoOrientationMode.PORTRAIT,
     val teleZoomRatio: Float = 3.55f,
     val bitrateMbps: Int = 50,
     val eisEnabled: Boolean = true,
