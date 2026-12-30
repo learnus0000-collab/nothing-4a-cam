@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer minimalist camera ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,24A30,30 0 1,1 53.99,24Z"
+        android:strokeWidth="3.5"
+        android:strokeColor="#FFFFFF" />
+    <!-- Inner lens bezel -->
+    <path
+        android:fillColor="#16161A"
+        android:pathData="M54,32A22,22 0 1,1 53.99,32Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#3A3A40" />
+    <!-- Inner aperture dot -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,43A11,11 0 1,1 53.99,43Z" />
+    <!-- Signature Nothing red recording dot -->
+    <path
+        android:fillColor="#D71920"
+        android:pathData="M73,31A5,5 0 1,1 72.99,31Z" />
+</vector>
