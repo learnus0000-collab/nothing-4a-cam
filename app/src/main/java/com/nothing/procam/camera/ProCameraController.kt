@@ -315,12 +315,50 @@ class ProCameraController(private val context: Context) {
         }
         if (isSwitching.getAndSet(true)) return
 
-        _uiState.update { it.copy(activeLens = role, isSwitchingLens = true) }
+        val wasTeleLocked = currentState.isOpticalTeleLocked
+        _uiState.update {
+            it.copy(
+                activeLens = role,
+                isSwitchingLens = true,
+                isOpticalTeleLocked = if (role == LensRole.TELEPHOTO_35X) it.isOpticalTeleLocked else false
+            )
+        }
 
         cameraHandler?.post {
             try {
                 val useModeB = _uiState.value.settings.lensSwitchMode == LensSwitchMode.CONCURRENT_LOGICAL
                 val logicalId = probeReport?.logicalMultiCameraId
+
+                // If leaving LOCK 3.5x (hard physical ID 3) back to 0.6x/1x, swap session in-place without closing CameraDevice 0!
+                if (wasTeleLocked && role != LensRole.TELEPHOTO_35X && logicalId != null && cameraDevice != null && openedCameraId == logicalId) {
+                    if (_uiState.value.isRecording) {
+                        eglPipeline.beginLensHold()
+                    }
+                    runCatching { captureSession?.stopRepeating() }
+                    runCatching { captureSession?.close() }
+                    captureSession = null
+                    currentRequestBuilder = null
+                    val ratio = computeLogicalZoomRatio(role, targetInfo, probeReport)
+                    isUsingLogicalZoomMode = true
+                    activePhysicalOutputId = null
+                    currentZoomRatio = ratio
+                    _uiState.update {
+                        it.copy(
+                            activeLensInfo = targetInfo,
+                            minFocusDistanceDiopters = targetInfo.minFocusDistanceDiopters,
+                            concurrentModeActive = true,
+                            activeZoomRatio = ratio
+                        )
+                    }
+                    createCaptureSession(
+                        camera = cameraDevice!!,
+                        physicalOutputId = null,
+                        lensInfo = targetInfo,
+                        zoomRatio = ratio,
+                        fallbackTo30Fps = false
+                    )
+                    return@post
+                }
 
                 // Mode B: Seamless logical multi-camera zoom ratio switch (no camera close/reopen!)
                 if (useModeB && logicalId != null && cameraDevice != null && openedCameraId == logicalId && isUsingLogicalZoomMode) {
@@ -392,9 +430,137 @@ class ProCameraController(private val context: Context) {
     }
 
     /**
+     * Hard-locks the capture stream directly to the REAL physical 3.5x periscope sensor (ID 3)
+     * via OutputConfiguration.setPhysicalCameraId("3") on the already-open CameraDevice 0 —
+     * bypassing Qualcomm/Nothing HAL's refusal to switch to telephoto in dim light, close focus,
+     * or high-speed sessions. Keeps CameraDevice 0 open so switching is fast (~250ms) and
+     * recording never stops!
+     */
+    fun toggleOpticalTeleLock() {
+        val currentState = _uiState.value
+        val teleInfo = currentState.mappedLenses[LensRole.TELEPHOTO_35X]
+        if (teleInfo == null) {
+            showBanner("No 3.5x telephoto lens detected", isWarning = true)
+            return
+        }
+        val logicalId = probeReport?.logicalMultiCameraId
+        if (logicalId == null) {
+            showBanner("Logical multi-camera not available", isWarning = true)
+            return
+        }
+
+        val lockOn = !currentState.isOpticalTeleLocked
+        if (isSwitching.getAndSet(true)) return
+
+        _uiState.update {
+            it.copy(
+                isOpticalTeleLocked = lockOn,
+                isSwitchingLens = true,
+                activeLens = if (lockOn) LensRole.TELEPHOTO_35X else it.activeLens,
+                activeZoomRatio = if (lockOn) 3.5f else 1.0f
+            )
+        }
+
+        cameraHandler?.post {
+            try {
+                if (_uiState.value.isRecording) {
+                    eglPipeline.beginLensHold()
+                }
+                val cam = cameraDevice
+                if (cam != null && openedCameraId == logicalId) {
+                    // Fast in-place session swap: DO NOT close/reopen CameraDevice 0!
+                    runCatching { captureSession?.stopRepeating() }
+                    runCatching { captureSession?.close() }
+                    captureSession = null
+                    currentRequestBuilder = null
+
+                    if (lockOn) {
+                        isUsingLogicalZoomMode = false
+                        activePhysicalOutputId = teleInfo.cameraId
+                        currentZoomRatio = 1.0f
+                        _uiState.update {
+                            it.copy(
+                                activeLens = LensRole.TELEPHOTO_35X,
+                                activeLensInfo = teleInfo,
+                                minFocusDistanceDiopters = teleInfo.minFocusDistanceDiopters,
+                                concurrentModeActive = false,
+                                livePhysicalCameraId = teleInfo.cameraId
+                            )
+                        }
+                        createCaptureSession(
+                            camera = cam,
+                            physicalOutputId = teleInfo.cameraId,
+                            lensInfo = teleInfo,
+                            zoomRatio = 1.0f,
+                            fallbackTo30Fps = false
+                        )
+                        showBanner(
+                            "FORCED real 3.5x optical lens (ID ${teleInfo.cameraId})",
+                            isWarning = false,
+                            durationMs = 2600L
+                        )
+                    } else {
+                        val targetRole = _uiState.value.activeLens
+                        val targetInfo = _uiState.value.mappedLenses[targetRole] ?: teleInfo
+                        val ratio = computeLogicalZoomRatio(targetRole, targetInfo, probeReport)
+                        isUsingLogicalZoomMode = true
+                        activePhysicalOutputId = null
+                        currentZoomRatio = ratio
+                        _uiState.update {
+                            it.copy(
+                                activeLensInfo = targetInfo,
+                                minFocusDistanceDiopters = targetInfo.minFocusDistanceDiopters,
+                                concurrentModeActive = true,
+                                activeZoomRatio = ratio
+                            )
+                        }
+                        createCaptureSession(
+                            camera = cam,
+                            physicalOutputId = null,
+                            lensInfo = targetInfo,
+                            zoomRatio = ratio,
+                            fallbackTo30Fps = false
+                        )
+                    }
+                } else {
+                    // Cold fallback if CameraDevice 0 isn't open yet
+                    closeCameraInternal()
+                    if (lockOn) {
+                        _uiState.update { it.copy(concurrentModeActive = false) }
+                        openCameraInternal(
+                            openId = logicalId,
+                            physicalOutputId = teleInfo.cameraId,
+                            lensInfo = teleInfo,
+                            useLogicalZoom = false,
+                            initialZoomRatio = 1.0f
+                        )
+                    } else {
+                        val targetInfo = _uiState.value.mappedLenses[LensRole.MAIN_1X] ?: teleInfo
+                        _uiState.update { it.copy(concurrentModeActive = true) }
+                        openCameraInternal(
+                            openId = logicalId,
+                            physicalOutputId = null,
+                            lensInfo = targetInfo,
+                            useLogicalZoom = true,
+                            initialZoomRatio = 1.0f
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e(tag, "toggleOpticalTeleLock failed", t)
+                eglPipeline.endLensHold()
+                isSwitching.set(false)
+                _uiState.update { it.copy(isSwitchingLens = false, isOpticalTeleLocked = false) }
+                showBanner("Could not lock 3.5x lens: ${t.message}", isWarning = true)
+            }
+        }
+    }
+
+    /**
      * Smooth continuous zoom (0.6x .. 10.0x) used by the Nothing-style Zoom Roller.
-     * Applies CONTROL_ZOOM_RATIO directly on Logical Multi-Cam ID 0 with zero frame freeze
-     * and zero camera reopen, both before and during video recording.
+     * - In Mode B: applies CONTROL_ZOOM_RATIO directly on Logical Multi-Cam ID 0 (<50ms).
+     * - When LOCK 3.5x (physical ID 3) is active: maps 3.5x..10x directly onto ID 3's own
+     *   optical zoom range (1.0x..2.86x), keeping the REAL periscope lens locked!
      */
     fun setZoomRatio(ratio: Float) {
         val logicalId = probeReport?.logicalMultiCameraId
@@ -402,6 +568,24 @@ class ProCameraController(private val context: Context) {
         val minZoom = logicalCam?.minZoomRatio ?: 0.6f
         val maxZoom = logicalCam?.maxZoomRatio ?: 10.0f
         val targetRatio = ratio.coerceIn(minZoom, maxZoom)
+
+        if (_uiState.value.isOpticalTeleLocked) {
+            // Stay locked on REAL physical ID 3! Map 3.5x..10x onto ID 3 zoom [1.0..2.86]
+            val clampedDisplay = targetRatio.coerceIn(3.5f, maxZoom)
+            val physZoom = (clampedDisplay / 3.5f).coerceIn(1.0f, 8.0f)
+            _uiState.update { it.copy(activeZoomRatio = clampedDisplay) }
+            cameraHandler?.post {
+                val builder = currentRequestBuilder ?: return@post
+                val session = captureSession ?: return@post
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runCatching {
+                        builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, physZoom)
+                        submitRepeating(session, builder)
+                    }.onFailure { Log.w(tag, "setZoomRatio (locked tele) failed", it) }
+                }
+            }
+            return
+        }
 
         // Infer matching LensRole pill highlight
         val inferredRole = when {
@@ -434,7 +618,6 @@ class ProCameraController(private val context: Context) {
                     Log.w(tag, "setZoomRatio failed", t)
                 }
             } else if (logicalId != null) {
-                // If user was on Mode A, auto-switch to Mode B on the selected stop
                 switchLens(inferredRole)
             }
         }

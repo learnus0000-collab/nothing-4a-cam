@@ -374,19 +374,38 @@ fun CameraScreen(
                         )
                     }
 
-                    // Active Switch Mode badge
-                    Box(
+                    // 1-Tap FORCE REAL 3.5x OPTICAL PERISCOPE button (bypasses HAL digital crop!)
+                    val teleLocked = uiState.isOpticalTeleLocked
+                    val teleId = uiState.mappedLenses[LensRole.TELEPHOTO_35X]?.cameraId ?: "3"
+                    Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(NothingPalette.PillBg)
-                            .border(1.dp, NothingPalette.Hairline, RoundedCornerShape(50))
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                            .background(
+                                if (teleLocked) NothingPalette.NothingRed.copy(alpha = 0.85f)
+                                else NothingPalette.PillBg
+                            )
+                            .border(
+                                1.dp,
+                                if (teleLocked) NothingPalette.NothingRed else NothingPalette.FocusLocked.copy(alpha = 0.65f),
+                                RoundedCornerShape(50)
+                            )
+                            .clickable { controller.toggleOpticalTeleLock() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (teleLocked) NothingPalette.White else NothingPalette.FocusLocked)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = if (uiState.concurrentModeActive) "MODE B • INSTANT" else "MODE A • EGL",
+                            text = if (teleLocked) "LOCKED: PHY $teleId" else "LOCK 3.5× OPT",
                             fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
                             fontSize = 10.sp,
-                            color = if (uiState.concurrentModeActive) NothingPalette.FocusLocked else NothingPalette.TextSecondary
+                            color = if (teleLocked) NothingPalette.White else NothingPalette.FocusLocked
                         )
                     }
                 }

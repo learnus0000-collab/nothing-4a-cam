@@ -241,6 +241,7 @@ data class CameraUiState(
     val activeResolution: Size = Size(3840, 2160),
     val activeCodecLabel: String = "HEVC",
     val concurrentModeActive: Boolean = false,
+    val isOpticalTeleLocked: Boolean = false,
     val focusMode: FocusMode = FocusMode.AF_CONTINUOUS,
     val afVisualState: AfVisualState = AfVisualState.INACTIVE,
     val manualFocusNormalized: Float = 0f, // 0.0 = infinity, 1.0 = minFocusDistance
