@@ -389,6 +389,55 @@ class ProCameraController(private val context: Context) {
         }
     }
 
+    /**
+     * Smooth continuous zoom (0.6x .. 10.0x) used by the Nothing-style Zoom Roller.
+     * Applies CONTROL_ZOOM_RATIO directly on Logical Multi-Cam ID 0 with zero frame freeze
+     * and zero camera reopen, both before and during video recording.
+     */
+    fun setZoomRatio(ratio: Float) {
+        val logicalId = probeReport?.logicalMultiCameraId
+        val logicalCam = probeReport?.cameras?.firstOrNull { it.cameraId == logicalId }
+        val minZoom = logicalCam?.minZoomRatio ?: 0.6f
+        val maxZoom = logicalCam?.maxZoomRatio ?: 10.0f
+        val targetRatio = ratio.coerceIn(minZoom, maxZoom)
+
+        // Infer matching LensRole pill highlight
+        val inferredRole = when {
+            targetRatio < 0.85f -> LensRole.ULTRAWIDE_06X
+            targetRatio >= _uiState.value.settings.teleZoomRatio - 0.10f -> LensRole.TELEPHOTO_35X
+            else -> LensRole.MAIN_1X
+        }
+        val inferredInfo = _uiState.value.mappedLenses[inferredRole]
+
+        _uiState.update {
+            it.copy(
+                activeZoomRatio = targetRatio,
+                activeLens = inferredRole,
+                activeLensInfo = inferredInfo ?: it.activeLensInfo,
+                minFocusDistanceDiopters = inferredInfo?.minFocusDistanceDiopters ?: it.minFocusDistanceDiopters
+            )
+        }
+
+        cameraHandler?.post {
+            val builder = currentRequestBuilder ?: return@post
+            val session = captureSession ?: return@post
+            if (isUsingLogicalZoomMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    val range = activeCharacteristics?.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                    val clamped = if (range != null) targetRatio.coerceIn(range.lower, range.upper) else targetRatio
+                    currentZoomRatio = clamped
+                    builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped)
+                    session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+                } catch (t: Throwable) {
+                    Log.w(tag, "setZoomRatio failed", t)
+                }
+            } else if (logicalId != null) {
+                // If user was on Mode A, auto-switch to Mode B on the selected stop
+                switchLens(inferredRole)
+            }
+        }
+    }
+
     fun selectPreset(preset: VideoPreset) {
         if (_uiState.value.isRecording) {
             showBanner("Stop recording before changing resolution/FPS", isWarning = true)

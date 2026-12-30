@@ -697,6 +697,25 @@ fun CameraScreen(
                 }
             }
 
+            // Nothing Camera-inspired horizontal zoom roller (0.6x – 10.0x, active before & during recording!)
+            val logicalCam = uiState.probeReport?.cameras?.firstOrNull {
+                it.cameraId == uiState.probeReport?.logicalMultiCameraId
+            }
+            ZoomRoller(
+                currentZoom = uiState.activeZoomRatio,
+                minZoom = logicalCam?.minZoomRatio ?: 0.6f,
+                maxZoom = logicalCam?.maxZoomRatio ?: 10.0f,
+                onZoomChange = { ratio -> controller.setZoomRatio(ratio) },
+                onQuickStopSelected = { stopZoom ->
+                    when {
+                        stopZoom < 0.75f -> controller.switchLens(LensRole.ULTRAWIDE_06X)
+                        stopZoom in 0.9f..1.1f -> controller.switchLens(LensRole.MAIN_1X)
+                        stopZoom in 3.4f..3.6f -> controller.switchLens(LensRole.TELEPHOTO_35X)
+                        else -> controller.setZoomRatio(stopZoom)
+                    }
+                }
+            )
+
             // Large 0.6x / 1x / 3.5x Lens Selector Buttons — ACTIVE BEFORE & DURING RECORDING!
             Row(
                 modifier = Modifier
